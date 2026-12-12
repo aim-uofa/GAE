@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Closed-Loop Trajectory Update & Online Replanning Demo (Section 3.2, Eqs. 1-2).
+
+Demonstrates GAE's asynchronous closed-loop replanning mechanism:
+  1. Robot starts executing initial B-spline trajectory T_0(t) with Frozen GAE.
+  2. At step t_2, the target goal shifts dynamically (simulating mid-execution perturbation
+     or object slip), and the VLM asynchronously emits updated 3D waypoints P'.
+  3. `ClosedLoopTrajectoryReplanner` selects merge waypoint k* via directional consistency
+     (Eqs. 1-2), discards obsolete waypoints, and splices a C^1 position- and velocity-
+     continuous transition spline into the active trajectory without halting execution.
+"""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from gae.interface.replanner import ClosedLoopTrajectoryReplanner
+from gae.interface.spline import interpolate_pose_trajectory, sample_guidance_poses
+from gae.policy.ik_baseline import VLMIKBaseline
+from gae.sim.tabletop_env import TabletopGAEEnv
+from gae.training.appf_trainer import load_gae_checkpoint
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Run GAE Closed-Loop Trajectory Replanning Demo.")
+    parser.add_argument("--ckpt", type=Path, default=Path("outputs/gae_appf/gae_appf_frozen.pt"))
+    parser.add_argument("--device", type=str, default="auto")
+    parser.add_argument("--seed", type=int, default=7)
+    args = parser.parse_args()
+
+    env = TabletopGAEEnv(seed=args.seed)
+    ep = env.sample_episode(num_steps=40, cluttered=True)
+
+    # Initial VLM B-spline trajectory T_0(t)
+    init_traj = interpolate_pose_trajectory(
+        ep.vlm_waypoints,
+        np.tile(ep.target_quat, (len(ep.vlm_waypoints), 1)),
+        ep.vlm_grippers,
+        num_steps=40,
+        method="bspline",
+    )
+
+    # Simulate mid-execution dynamic goal shift at merge step t_2 = 16
+    shifted_goal = ep.goal_pos + np.array([0.08, -0.06, 0.0], dtype=np.float32)
+    updated_wps = ep.vlm_waypoints.copy()
+    updated_wps[-1] = shifted_goal
+    updated_wps[-2] = 0.5 * (ep.obj_pos + shifted_goal) + np.array([0.0, 0.0, 0.14], dtype=np.float32)
+
+    replanner = ClosedLoopTrajectoryReplanner(transition_steps=8, remaining_steps_per_segment=8)
+    merge_step = 16
+    merged = replanner.merge(
+        current_poses=init_traj["poses"],
+        current_velocities=init_traj["velocities"],
+        merge_step_idx=merge_step,
+        new_waypoints_pos=updated_wps,
+        new_waypoints_quat=np.tile(ep.target_quat, (len(updated_wps), 1)),
+        new_waypoints_gripper=ep.vlm_grippers,
+    )
+
+    # Verify C^0 position continuity at merge seam t_2
+    seam_pos_gap = float(np.linalg.norm(merged.merged_positions[0] - init_traj["positions"][merge_step]))
+    full_plan_poses = np.concatenate([init_traj["poses"][:merge_step], merged.merged_poses], axis=0)
+
+    print("=== GAE Closed-Loop Trajectory Update (Section 3.2, Eqs. 1-2) ===")
+    print(f"Initial goal          : {np.round(ep.goal_pos, 3)}")
+    print(f"Perturbed goal at t=16: {np.round(shifted_goal, 3)}")
+    print(f"Selected merge wp k*  : {merged.selected_waypoint_idx} / {len(updated_wps)-1}")
+    print(f"Directional score γ   : {merged.directional_score:+.4f} (> 0 means forward consistent)")
+    print(f"Merge seam position Δ : {seam_pos_gap:.6f} m (C^0/C^1 smooth)")
+
+    # Execute spliced plan with Frozen GAE (if checkpoint exists) or VLM+IK fallback
+    if args.ckpt.exists():
+        policy, _ = load_gae_checkpoint(args.ckpt, device=args.device)
+        dev = next(policy.parameters()).device
+        pcd = env.sample_scene_pointcloud(ep, num_points=512, seed=args.seed)
+        pcd_t = torch.from_numpy(pcd[None, :, :]).to(dev)
+        state = full_plan_poses[0].copy()
+        exec_pts = [state[:3].copy()]
+        for t in range(0, len(full_plan_poses) - 1, 4):
+            p_g = sample_guidance_poses(full_plan_poses, current_step=t, stride=8)
+            chunk = policy.predict_action(
+                torch.from_numpy(state[None, :]).to(dev),
+                torch.from_numpy(p_g[None, :]).to(dev),
+                pcd_t,
+            )[0].cpu().numpy()
+            n_exec = min(4, len(full_plan_poses) - 1 - t)
+            for row in chunk[:n_exec]:
+                state = row
+                exec_pts.append(state[:3].copy())
+        exec_arr = np.asarray(exec_pts)
+        err_shifted = float(np.linalg.norm(exec_arr[-1] - shifted_goal))
+        print(f"Frozen GAE executed {len(exec_arr)} steps | Final error to shifted goal: {err_shifted*100:.2f} cm")
+    else:
+        ik = VLMIKBaseline(action_chunk=8)
+        state = full_plan_poses[0].copy()
+        for t in range(0, len(full_plan_poses) - 1, 8):
+            p_g = sample_guidance_poses(full_plan_poses, current_step=t, stride=8)
+            state = ik.predict_action(state, p_g)[-1]
+        err_shifted = float(np.linalg.norm(state[:3] - shifted_goal))
+        print(f"VLM+IK executed spliced plan | Final error to shifted goal: {err_shifted*100:.2f} cm")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,25 @@
+# GAE APPF Stage 1: Action Pre-training (Section 3.3 & Table 4)
+# Masks out point cloud feature f_t^{pc} = 0 so GAE masters smooth SE(3) trajectory following.
+
+policy:
+  action_dim: 8                # Single-arm SE(3) + gripper (set 16 for dual-arm)
+  state_dim: 8
+  guidance_dim: 8
+  action_chunk: 8              # 20 Hz control -> 0.4s chunk
+  num_points: 512              # Uncolored foreground point cloud size
+  num_train_timesteps: 500     # DDPM training steps
+  num_inference_steps: 10      # DDIM inference steps
+  guidance_noise_scale: 0.02   # Low noise during Stage 1 action tracking pre-training
+  relative_action: true
+
+training:
+  stage: "action_pretrain"
+  mask_pointcloud: true
+  optimizer: "AdamW"
+  lr: 1.0e-4
+  weight_decay: 1.0e-6
+  batch_size: 256              # Scale up to 32768 on multi-GPU clusters (paper Section 3.3)
+  epochs: 40
+  grad_clip: 1.0
+  ema_decay: 0.995
+  seed: 42

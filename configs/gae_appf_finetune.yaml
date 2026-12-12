@@ -1,0 +1,26 @@
+# GAE APPF Stage 2: Pointcloud Fine-tuning (Section 3.3 & Tables 3-4)
+# Unmasks f_t^{pc} and fine-tunes with uncolored 512-pt foreground point clouds O_pcd
+# and optimal guidance pose noise scale = 0.10 (Table 3).
+
+policy:
+  action_dim: 8
+  state_dim: 8
+  guidance_dim: 8
+  action_chunk: 8
+  num_points: 512
+  num_train_timesteps: 500
+  num_inference_steps: 10
+  guidance_noise_scale: 0.10   # Paper Table 3 optimal perturbation scale
+  relative_action: true
+
+training:
+  stage: "pointcloud_finetune"
+  mask_pointcloud: false
+  optimizer: "AdamW"
+  lr: 5.0e-5
+  weight_decay: 1.0e-6
+  batch_size: 64
+  epochs: 40
+  grad_clip: 1.0
+  ema_decay: 0.995
+  seed: 42

@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gae-robotics"
+version = "1.0.0"
+description = "GAE: Unleashing Physical Potential of VLM with Generalizable Action Expert (ICML 2026)"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [
+  { name = "Mingyu Liu" },
+  { name = "Zheng Huang" },
+  { name = "Xiaoyi Lin" },
+  { name = "Muzhi Zhu" },
+  { name = "Canyu Zhao" },
+  { name = "Yating Wang" },
+  { name = "Haoyi Zhu" },
+  { name = "Hao Chen", email = "haochen.cad@zju.edu.cn" },
+  { name = "Chunhua Shen", email = "chunhua@me.com" },
+]
+dependencies = [
+  "torch>=2.1.0",
+  "numpy>=1.24.0",
+  "scipy>=1.11.0",
+  "pyyaml>=6.0",
+  "pillow>=10.0.0",
+  "tqdm>=4.66.0",
+]
+
+[project.optional-dependencies]
+vlm = [
+  "transformers>=4.49.0",
+  "peft>=0.13.0",
+  "accelerate>=1.0.0",
+  "qwen-vl-utils>=0.0.8",
+]
+dev = [
+  "pytest>=8.0.0",
+  "matplotlib>=3.8.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["gae*"]
