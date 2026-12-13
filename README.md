@@ -48,11 +48,39 @@
 
 ---
 
+## Demo Videos
+
+All videos below are rendered directly from live closed-loop policy rollouts of our frozen GAE models in real MuJoCo / LIBERO physics (reproducible via `python scripts/generate_demo_videos.py`). Full-resolution H.264 `.mp4` videos are stored in [`assets/demos/`](assets/demos/).
+
+<p align="center">
+  <img src="assets/demos/libero_dit1b_4suites_showcase.gif" width="48%" alt="GAE-DiT-1B LIBERO 4-Suite Held-Out Showcase"/>
+  &nbsp;
+  <img src="assets/demos/dual_arm_16d_3cam_lift.gif" width="48%" alt="Frozen Dual-Arm GAE-16D 3-Camera TwoArmLift"/>
+</p>
+
+<p align="center">
+  <img src="assets/demos/tabletop_clutter_online_replan.gif" width="76%" alt="GAE Tabletop Clutter Avoidance and Section 3.2 Online Replanning"/>
+</p>
+
+| Demo Video (`.mp4`) | Model & Benchmark | Highlight |
+| :--- | :--- | :--- |
+| [**`libero_dit1b_4suites_showcase.mp4`**](assets/demos/libero_dit1b_4suites_showcase.mp4) | **GAE-DiT-1B** (1.031B, BF16) — All 4 LIBERO Suites | 2×2 synchronized held-out (`demo_40`) rollouts across `Spatial / Object / Goal / LIBERO-10` (95.0% overall SR) with PiP wrist cam |
+| [**`libero_dit1b_long_horizon_microwave.mp4`**](assets/demos/libero_dit1b_long_horizon_microwave.mp4) | **GAE-DiT-1B** (1.031B) — `LIBERO-10` Long-Horizon | Dual-view `[Agentview \| Wrist]` multi-stage rollout: *put the yellow and white mug in the microwave and close it* |
+| [**`libero_dit1b_long_horizon_stove_moka.mp4`**](assets/demos/libero_dit1b_long_horizon_stove_moka.mp4) | **GAE-DiT-1B** (1.031B) — `LIBERO-10` Long-Horizon | Dual-view `[Agentview \| Wrist]` multi-stage rollout: *turn on the stove and put the moka pot on it* |
+| [**`dual_arm_16d_3cam_lift.mp4`**](assets/demos/dual_arm_16d_3cam_lift.mp4) | **Dual-Arm GAE-16D** (27.5M) — MuJoCo `TwoArmLift` | Synchronized 3-camera `[Head \| Left Wrist \| Right Wrist]` RGB-D fusion, 16D SE(3) control (100% SR, 16/16 limit-safe) |
+| [**`dual_arm_multi_embodiment_dexterous.mp4`**](assets/demos/dual_arm_multi_embodiment_dexterous.mp4) | **Multi-Embodiment & Dexterous Hands** — MuJoCo 3.2.7 | 2×2 live actuation across `Dual-Panda`, `Dual-UR5e`, `Dual-IIWA + Robotiq 3F Dexterous (20D)`, and `Dual-Kinova3 + Jaco 3F Dexterous (18D)` |
+| [**`mujoco_fetch_multitask.mp4`**](assets/demos/mujoco_fetch_multitask.mp4) | **Single Frozen Multi-Task GAE** (12.4M) — MuJoCo Fetch | 1×3 synchronized live rollout of one frozen model on `FetchReach-v4`, `FetchPush-v4`, and `FetchPickAndPlace-v4` |
+| [**`tabletop_clutter_online_replan.mp4`**](assets/demos/tabletop_clutter_online_replan.mp4) | **Tabletop GAE v2** (12.4M) — Sec. 3.2 Replanning | Animated 3D + top-down XY obstacle avoidance & mid-flight goal shift (`γ=+0.0372`, `0.000 m` Hermite seam, `0` collisions, `1.51 cm` error) |
+
+---
+
 ## Repository Structure
 
 ```text
 GAE/
-├── assets/                                # Paper diagrams (pipeline, APPF, keyframe annotation)
+├── assets/
+│   ├── demos/                             # Live closed-loop simulation demo videos (.mp4) & README GIFs
+│   └── *.png                              # Paper diagrams (pipeline, APPF, keyframe annotation)
 ├── docs/
 │   └── BASE_ACCEPTANCE_GUIDE.md           # Turnkey base acceptance & reproduction manual (基地验收手册)
 ├── configs/
@@ -99,6 +127,7 @@ GAE/
 │   ├── eval_libero_gae.py                 # 40-task LIBERO multi-GPU evaluator (BF16/INT8, Section 3.2 replan)
 │   ├── eval_jerk_suppression.py           # Quantitative Action Jerk Suppression benchmark (>=75%)
 │   ├── generate_acceptance_visuals.py     # Renders 3-Cam Dual-Arm GIF & 4-Embodiment Dexterous Gallery
+│   ├── generate_demo_videos.py            # Renders all 7 HD MP4 demo videos & README GIF previews in assets/demos/
 │   ├── train_gae_appf.py                  # Tabletop two-stage APPF trainer
 │   ├── eval_gae_benchmark.py              # Depth noise, novel viewpoint, B-spline vs Linear ablations
 │   └── run_closed_loop_demo.py            # Online closed-loop replanning demo under goal perturbation
