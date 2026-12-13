@@ -196,3 +196,282 @@ def test_table6_trajectory_metrics() -> None:
         "endpoint_err", "startpoint_err", "frechet", "hausdorff",
         "max_orth_dist", "mean_orth_dist", "median_orth_dist", "lcss_sim",
     }
+
+
+@pytest.mark.parametrize("prediction_type", ["sample", "v_prediction", "epsilon"])
+def test_v2_prediction_types_pointnet_v2_multistep_guidance(prediction_type: str) -> None:
+    cfg = GAEPolicyConfig(
+        action_dim=8,
+        state_dim=8,
+        guidance_dim=8,
+        guidance_horizon=4,
+        action_chunk=8,
+        num_points=512,
+        unet_down_dims=(64, 128),
+        prediction_type=prediction_type,
+        pcd_encoder_type="pointnet_v2",
+        use_pcd_gate=True,
+        pcd_gate_init=0.05,
+        guidance_noise_scale=0.10,
+        guidance_noise_max_scale=0.50,
+        state_jitter_std=0.01,
+        relative_pcd_z=True,
+    )
+    policy = GAEDiffusionPolicy(cfg)
+    B = 4
+    state = torch.randn(B, 8)
+    guidance = torch.randn(B, 4, 8)
+    actions = torch.randn(B, 8, 8)
+    pcd = torch.randn(B, 512, 3)
+
+    loss_s1 = policy.compute_loss(state, guidance, actions, pointcloud=None, mask_pointcloud=True)
+    loss_s2 = policy.compute_loss(state, guidance, actions, pointcloud=pcd, mask_pointcloud=False)
+    assert torch.isfinite(loss_s1) and torch.isfinite(loss_s2)
+
+    pred = policy.predict_action(state, guidance, pointcloud=pcd)
+    assert pred.shape == (B, 8, 8)
+    assert torch.isfinite(pred).all()
+    q_norms = pred[..., 3:7].norm(dim=-1)
+    assert torch.allclose(q_norms, torch.ones_like(q_norms), atol=1e-4)
+
+
+def test_temporal_action_ensembler_se3_single_and_batched() -> None:
+    from gae.policy.temporal_ensemble import TemporalActionEnsembler
+
+    # Single-arm with antipodal quaternions (+q vs -q represent same rotation)
+    ens = TemporalActionEnsembler(action_chunk=8, action_dim=8, decay=0.5)
+    c1 = np.zeros((8, 8), dtype=np.float32)
+    c1[:, :3] = 0.5
+    c1[:, 6] = 1.0  # quat [0, 0, 0, +1]
+    c1[:, 7] = 1.0
+    a0 = ens.update(c1, step=0)
+    assert np.allclose(a0[:3], 0.5, atol=1e-5)
+    assert np.isclose(np.linalg.norm(a0[3:7]), 1.0, atol=1e-5)
+
+    c2 = c1.copy()
+    c2[:, 6] = -1.0  # antipodal [0, 0, 0, -1] must NOT cancel +1 to zero!
+    a1 = ens.update(c2, step=1)
+    assert np.isclose(np.linalg.norm(a1[3:7]), 1.0, atol=1e-5)
+    assert a1[6] > 0.99
+
+    # Batched rollout (B=4, H=8, D=16 dual-arm)
+    ens_b = TemporalActionEnsembler(action_chunk=8, action_dim=16, decay=0.5, batch_size=4)
+    cb = np.zeros((4, 8, 16), dtype=np.float32)
+    cb[:, :, 6] = 1.0
+    cb[:, :, 14] = 1.0
+    out_b = ens_b.update(cb, step=0)
+    assert out_b.shape == (4, 16)
+
+
+def test_libero_virtual_se3_roundtrip_and_pchip_spline() -> None:
+    from gae.sim.libero_env import (
+        build_libero_bspline_from_demo,
+        demo_to_virtual_se3_targets,
+        sample_multistep_guidance,
+        virtual_se3_to_libero_osc,
+    )
+
+    T = 60
+    states = np.zeros((T, 8), dtype=np.float32)
+    states[:, 0] = np.linspace(-0.2, 0.1, T)
+    states[:, 1] = np.sin(np.linspace(0, 1.5, T)) * 0.15
+    states[:, 2] = 0.9 + 0.05 * np.cos(np.linspace(0, 2.0, T))
+    states[:, 6] = 1.0  # identity quat
+    states[20:45, 7] = 1.0
+
+    actions_7d = np.random.default_rng(0).uniform(-0.8, 0.8, size=(T, 7)).astype(np.float32)
+    actions_7d[:, 6] = np.where(states[:, 7] >= 0.5, 1.0, -1.0)
+
+    se3_targets = demo_to_virtual_se3_targets(states, actions_7d)
+    assert se3_targets.shape == (T, 8)
+    for t in (0, 15, 30, 59):
+        recovered = virtual_se3_to_libero_osc(se3_targets[t], states[t])
+        assert np.allclose(recovered[:6], actions_7d[t, :6], atol=1e-4)
+        assert recovered[6] == actions_7d[t, 6]
+
+    dense, kf_idx, _ = build_libero_bspline_from_demo(states, num_waypoints=0, interpolation="pchip")
+    assert dense.shape == (T, 8)
+    assert np.allclose(dense[0, :3], states[0, :3], atol=1e-4)
+    assert np.allclose(dense[-1, :3], states[-1, :3], atol=1e-4)
+    pg4 = sample_multistep_guidance(dense, current_step=10, offsets=(2, 4, 8, 16))
+    assert pg4.shape == (4, 8)
+
+
+
+@pytest.mark.parametrize(
+    "method",
+    ["gravmad", "hamster3d", "oasis", "disco", "vlm_tdp", "poseinsert", "bikc_plus", "homer_cond", "chained_diffuser"],
+)
+def test_survey_baseline_models_forward_and_loss(method: str) -> None:
+    from gae.baselines.survey_models import SurveyPolicyConfig, build_survey_policy
+
+    cfg = SurveyPolicyConfig(method=method, unet_down_dims=(32, 64), num_inference_steps=2)
+    policy = build_survey_policy(method, cfg)
+    B = 2
+    state = torch.randn(B, 8)
+    guidance = torch.randn(B, 8)
+    actions = torch.randn(B, 8, 8)
+    pcd = torch.randn(B, 64, 3)
+
+    loss_s1 = policy.compute_loss(state, guidance, actions, pointcloud=None, mask_pointcloud=True)
+    loss_s2 = policy.compute_loss(state, guidance, actions, pointcloud=pcd, mask_pointcloud=False)
+    assert torch.isfinite(loss_s1) and torch.isfinite(loss_s2)
+
+    pred = policy.predict_action(state, guidance, pointcloud=pcd, num_inference_steps=2)
+    assert pred.shape == (B, 8, 8)
+    assert torch.isfinite(pred).all()
+
+
+@pytest.mark.parametrize("action_dim,state_dim,rel", [(8, 8, True), (16, 16, True), (7, 8, False)])
+def test_gae_v2_policy_all_action_spaces(action_dim: int, state_dim: int, rel: bool) -> None:
+    from gae.policy.gae_v2 import GAEv2Config, GAEv2Policy
+
+    cfg = GAEv2Config(
+        action_dim=action_dim,
+        state_dim=state_dim,
+        guidance_dim=state_dim,
+        unet_down_dims=(32, 64),
+        num_inference_steps=2,
+        relative_action=rel,
+        use_goal_in_pcd=False,
+    )
+    policy = GAEv2Policy(cfg)
+    B = 2
+    state = torch.randn(B, state_dim)
+    guidance = torch.randn(B, state_dim)
+    actions = torch.randn(B, 8, action_dim)
+    pcd = torch.randn(B, 64, 3)
+
+    loss_s1 = policy.compute_loss(state, guidance, actions, pointcloud=None, mask_pointcloud=True)
+    loss_s2 = policy.compute_loss(state, guidance, actions, pointcloud=pcd, mask_pointcloud=False)
+    assert torch.isfinite(loss_s1) and torch.isfinite(loss_s2)
+
+    pred = policy.predict_action(state, guidance, pointcloud=pcd, num_inference_steps=2)
+    assert pred.shape == (B, 8, action_dim)
+    assert torch.isfinite(pred).all()
+
+
+@pytest.mark.parametrize("action_dim", [8, 16])
+def test_gae_dit_action_expert_forward_loss_and_checkpoint(tmp_path, action_dim: int) -> None:
+    from gae.policy.dit_action_expert import GAEDiTActionExpert, GAEDiTConfig
+    from gae.training.appf_trainer import load_gae_checkpoint, save_gae_checkpoint
+
+    cfg = GAEDiTConfig.from_preset(
+        "tiny",
+        action_dim=action_dim,
+        state_dim=action_dim,
+        guidance_dim=action_dim,
+        guidance_horizon=4,
+        action_chunk=8,
+        num_points=64,
+        num_inference_steps=4,
+    )
+    model = GAEDiTActionExpert(cfg)
+    B = 2
+    state = torch.randn(B, action_dim)
+    guidance = torch.randn(B, 4, action_dim)
+    actions = torch.randn(B, 8, action_dim)
+    pcd = torch.randn(B, 64, 3)
+
+    loss_s1 = model.compute_loss(state, guidance, actions, pointcloud=None, mask_pointcloud=True)
+    loss_s2 = model.compute_loss(state, guidance, actions, pointcloud=pcd, mask_pointcloud=False)
+    assert torch.isfinite(loss_s1) and torch.isfinite(loss_s2)
+
+    pred = model.predict_action(state, guidance, pointcloud=pcd, num_inference_steps=4)
+    assert pred.shape == (B, 8, action_dim)
+    assert torch.isfinite(pred).all()
+
+    ckpt_path = save_gae_checkpoint(tmp_path / f"dit_{action_dim}d.pt", model)
+    loaded, _ = load_gae_checkpoint(ckpt_path, device="cpu")
+    assert isinstance(loaded, GAEDiTActionExpert)
+    assert loaded.cfg.action_dim == action_dim
+
+
+def test_gae_dit_1b_parameter_count_spec() -> None:
+    """Verify standalone GAE-DiT-1B preset exceeds 1.0B parameters analytically without allocating 4GB on CPU."""
+    from gae.policy.dit_action_expert import GAEDiTConfig
+
+    cfg = GAEDiTConfig.from_preset("1b", action_dim=8, state_dim=8, guidance_dim=8, guidance_horizon=6)
+    D = cfg.hidden_dim
+    # Per block: qkv(3D^2) + proj(D^2) + mlp(8D^2) + adaLN(6D^2) = 18 D^2
+    approx_params = cfg.num_layers * 18 * D * D
+    assert approx_params >= 1_000_000_000, f"Expected >=1B params, got {approx_params:,}"
+
+
+def test_dual_arm_16d_limits_embodiments_dexterous_and_drivers() -> None:
+    from gae.embodiments.hardware_adapters import (
+        DUAL_ARM_EMBODIMENT_REGISTRY,
+        END_EFFECTOR_REGISTRY,
+        RobotDriverMapper,
+        build_dual_arm_16d_limit_spec,
+    )
+
+    assert len(DUAL_ARM_EMBODIMENT_REGISTRY) >= 3
+    assert len(END_EFFECTOR_REGISTRY) >= 3
+    assert any(ee.is_dexterous for ee in END_EFFECTOR_REGISTRY.values())
+
+    spec = build_dual_arm_16d_limit_spec()
+    assert len(spec.names) == 16
+    raw_chunk = np.zeros((8, 16), dtype=np.float32)
+    raw_chunk[:, 0] = 2.5   # intentionally out of workspace x bound -> must clamp!
+    raw_chunk[:, 6] = 1.0
+    raw_chunk[:, 14] = 1.0
+    raw_chunk[:, 7] = 1.5   # out of gripper [0, 1] -> must clamp!
+    audit = spec.audit_and_clamp(raw_chunk)
+    assert audit["action_dim"] == 16
+    assert audit["finite"] is True
+    assert audit["all_raw_within_bounds"] is False
+    assert audit["clamped_chunk"][:, 0].max() <= spec.high[0] + 1e-5
+    assert audit["clamped_chunk"][:, 7].max() <= 1.0 + 1e-5
+
+    # Verify driver mappings across dexterous hand + RoboTwin + ROS2
+    mapper = RobotDriverMapper(
+        DUAL_ARM_EMBODIMENT_REGISTRY["dual_iiwa"],
+        END_EFFECTOR_REGISTRY["robotiq_3f_dexterous"],
+    )
+    s16 = np.array([0.1, -0.2, 0.9, 0, 0, 0, 1, 0.0, 0.1, 0.2, 0.9, 0, 0, 0, 1, 0.0], dtype=np.float32)
+    osc = mapper.se3_16d_to_robosuite_osc(s16, s16)
+    assert osc.shape == (20,)  # 6+4 per arm for 3-finger dexterous hand!
+    rt = mapper.se3_16d_to_robotwin_endpose(s16)
+    assert len(rt["vector_16d"]) == 16 and len(rt["hand_dof_left"]) == 4
+    ros2 = mapper.se3_16d_to_ros2_driver_msg(s16)
+    assert ros2["safety_audit"]["finite"] is True
+
+
+def test_action_jerk_suppression_metric_ge_75pct() -> None:
+    from gae.eval.smoothness import compute_jerk_suppression_report
+
+    rng = np.random.default_rng(7)
+    t = np.linspace(0, 2.0, 60)
+    smooth = np.zeros((60, 8), dtype=np.float32)
+    smooth[:, 0] = 0.2 * np.sin(t)
+    smooth[:, 1] = 0.2 * np.cos(t)
+    smooth[:, 2] = 0.8 + 0.1 * t
+    smooth[:, 6] = 1.0
+
+    noisy = smooth.copy()
+    noisy[:, :3] += rng.normal(0.0, 0.012, size=(60, 3)).astype(np.float32)
+    report = compute_jerk_suppression_report([noisy], [smooth], dt=0.05, threshold_pct=75.0)
+    assert report["jerk_rms_suppression_pct"] >= 75.0
+    assert report["passed"] is True
+
+
+def test_int8_quantization_engine_cpu_roundtrip() -> None:
+    from gae.deploy.quant_engine import compute_model_memory_mb, quantize_policy_int8
+    from gae.policy.dit_action_expert import GAEDiTActionExpert, GAEDiTConfig
+
+    cfg = GAEDiTConfig.from_preset("tiny", action_dim=8, state_dim=8, guidance_dim=8, guidance_horizon=2, num_points=32)
+    model = GAEDiTActionExpert(cfg).eval()
+    fp_mem = compute_model_memory_mb(model)
+    q_model = quantize_policy_int8(model, min_features=32, use_torchao_if_available=False)
+    q_mem = compute_model_memory_mb(q_model)
+    assert q_mem["int8_quantized_params"] > 0
+    assert q_mem["model_size_mb"] < fp_mem["model_size_mb"]
+
+    s = torch.randn(1, 8)
+    g = torch.randn(1, 2, 8)
+    pc = torch.randn(1, 32, 3)
+    out = q_model.predict_action(s, g, pc, num_inference_steps=2)
+    assert out.shape == (1, 8, 8) and torch.isfinite(out).all()
+
+

@@ -1,4 +1,4 @@
-"""Calibrated RGB-D tabletop manipulation simulator for GAE training & evaluation."""
+"""Calibrated RGB-D tabletop, MuJoCo Fetch, and LIBERO simulation adapters for GAE."""
 
 from .tabletop_env import (
     CameraSpec,
@@ -11,7 +11,7 @@ from .tabletop_env import (
 __all__ = [
     "CameraSpec",
     "ObstacleCylinder",
-    "TaskEpisode",
     "TabletopGAEEnv",
+    "TaskEpisode",
     "build_appf_datasets",
 ]

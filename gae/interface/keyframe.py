@@ -21,12 +21,14 @@ def extract_keyframes_kinetic(
     gripper_states: np.ndarray,
     num_waypoints: int = 5,
     gripper_change_thresh: float = 0.4,
+    curvature_rdp: bool = False,
 ) -> np.ndarray:
     """Extract sparse keyframe indices centered on gripper kinematic state changes (Section 3.1).
 
     Always includes the start frame (0), all gripper open/close transition frames,
     and the terminal frame (T-1), filling remaining budget up to `num_waypoints`
-    by subdividing the longest trajectory segments.
+    by subdividing the longest trajectory segments (or via Ramer-Douglas-Peucker
+    curvature extrema + gripper transition brackets when `curvature_rdp=True`).
     """
     T = len(ee_poses)
     if T == 0:
@@ -37,7 +39,15 @@ def extract_keyframes_kinetic(
     grips = np.asarray(gripper_states, dtype=np.float64).reshape(-1)
     change_pts = np.where(np.abs(np.diff(grips)) >= gripper_change_thresh)[0] + 1
 
-    selected = sorted(set([0, T - 1] + change_pts.tolist()))
+    if curvature_rdp:
+        sel = {0, T - 1}
+        for c in change_pts.tolist():
+            for off in (-1, 0, 1):
+                if 0 <= c + off < T:
+                    sel.add(int(c + off))
+        selected = sorted(sel)
+    else:
+        selected = sorted(set([0, T - 1] + change_pts.tolist()))
 
     # If more transition frames than budget, keep start, end, and evenly spaced transitions
     if len(selected) > num_waypoints:
@@ -45,8 +55,33 @@ def extract_keyframes_kinetic(
         keep_idx = np.linspace(0, len(interior) - 1, num_waypoints - 2).round().astype(int)
         selected = [0] + [interior[i] for i in keep_idx] + [T - 1]
 
-    # Fill remaining slots by bisecting the longest geometric span
     pos = np.asarray(ee_poses[:, :3], dtype=np.float64)
+    if curvature_rdp:
+        # Ramer-Douglas-Peucker maximum perpendicular deviation preserves exact grasp corners & rims
+        while len(selected) < num_waypoints:
+            best_err = -1.0
+            best_idx = None
+            for a, b in zip(selected[:-1], selected[1:]):
+                if b - a <= 1:
+                    continue
+                seg = pos[b] - pos[a]
+                L2 = float(np.dot(seg, seg)) + 1e-12
+                rel = pos[a + 1 : b] - pos[a]
+                t_proj = np.clip(np.dot(rel, seg) / L2, 0.0, 1.0)[:, None]
+                perp = np.linalg.norm(rel - t_proj * seg[None, :], axis=1)
+                span_bonus = 0.0004 * np.minimum(np.arange(1, b - a), np.arange(b - a - 1, 0, -1))
+                errs = perp + span_bonus
+                k = int(np.argmax(errs))
+                if errs[k] > best_err:
+                    best_err = float(errs[k])
+                    best_idx = a + 1 + k
+            if best_idx is None:
+                break
+            selected.append(best_idx)
+            selected.sort()
+        return np.asarray(selected, dtype=np.int64)
+
+    # Fill remaining slots by bisecting the longest geometric span
     while len(selected) < num_waypoints:
         best_gap_score = -1.0
         best_mid = None
