@@ -15,6 +15,8 @@
   <img src="https://img.shields.io/badge/PyTorch-2.1%2B-EE4C2C.svg" alt="PyTorch 2.1+">
 </p>
 
+[**Watch the 40-second inference demo**](#demo-videos)
+
 </div>
 
 ---
@@ -50,17 +52,26 @@
 
 ## Demo Videos
 
-All videos below are rendered directly from live closed-loop policy rollouts of our frozen GAE models in real MuJoCo / LIBERO physics (reproducible via `python scripts/generate_demo_videos.py`). Full-resolution H.264 `.mp4` videos are stored in [`assets/demos/`](assets/demos/).
+### Qwen2.5-VL → 3D trajectory → GAE-DiT-1B
+
+**“Pick up the milk and place it in the basket.”** From the first image and this instruction, Qwen2.5-VL-7B predicts 16 timed waypoints. PCHIP and SLERP interpolate 139 target poses. The frozen DiT uses live point clouds and robot feedback to update the action at each of 266 control steps.
 
 <p align="center">
-  <img src="assets/demos/libero_dit1b_4suites_showcase.gif" width="48%" alt="GAE-DiT-1B LIBERO 4-Suite Held-Out Showcase"/>
-  &nbsp;
-  <img src="assets/demos/dual_arm_16d_3cam_lift.gif" width="48%" alt="Frozen Dual-Arm GAE-16D 3-Camera TwoArmLift"/>
+  <a href="assets/demos/inference/GAE-Qwen-DiT.mp4?raw=true">
+    <img src="assets/demos/inference/preview.gif" width="832" alt="4× preview: Qwen waypoints, interpolated 3D path and closed-loop DiT corrections as the robot picks up the milk carton and places it in the basket"/>
+  </a>
 </p>
 
-<p align="center">
-  <img src="assets/demos/tabletop_clutter_online_replan.gif" width="76%" alt="GAE Tabletop Clutter Avoidance and Section 3.2 Online Replanning"/>
-</p>
+**[Full video · 1080p60 · 40 s · 8.2 MB](assets/demos/inference/GAE-Qwen-DiT.mp4?raw=true)** · [Chapters & annotations (中文)](assets/demos/inference/README.md) · [Predictions & feedback (JSON)](assets/demos/inference/inference.json) · [Recorded inputs & physics trace (ZIP)](assets/demos/inference/recording.zip?raw=true)
+
+The preview runs at 4× speed. At **00:22** in the full video, the close-up compares reference and predicted gripper heights over eight steps. This is one successful LIBERO-Object rollout (task 07, start 01), not a benchmark score.
+
+<details>
+<summary>Earlier demos: LIBERO, dual-arm manipulation, Fetch and online replanning (7 videos)</summary>
+
+These clips were generated with `python scripts/generate_demo_videos.py`. The four-suite LIBERO showcase uses demonstration-derived guidance, not the Qwen planner shown above.
+
+GIF previews: [LIBERO](assets/demos/libero_dit1b_4suites_showcase.gif) · [Dual-arm lift](assets/demos/dual_arm_16d_3cam_lift.gif) · [Online replanning](assets/demos/tabletop_clutter_online_replan.gif)
 
 | Demo Video (`.mp4`) | Model & Benchmark | Highlight |
 | :--- | :--- | :--- |
@@ -71,6 +82,8 @@ All videos below are rendered directly from live closed-loop policy rollouts of 
 | [**`dual_arm_multi_embodiment_dexterous.mp4`**](assets/demos/dual_arm_multi_embodiment_dexterous.mp4) | **Multi-Embodiment & Dexterous Hands** — MuJoCo 3.2.7 | 2×2 live actuation across `Dual-Panda`, `Dual-UR5e`, `Dual-IIWA + Robotiq 3F Dexterous (20D)`, and `Dual-Kinova3 + Jaco 3F Dexterous (18D)` |
 | [**`mujoco_fetch_multitask.mp4`**](assets/demos/mujoco_fetch_multitask.mp4) | **Single Frozen Multi-Task GAE** (12.4M) — MuJoCo Fetch | 1×3 synchronized live rollout of one frozen model on `FetchReach-v4`, `FetchPush-v4`, and `FetchPickAndPlace-v4` |
 | [**`tabletop_clutter_online_replan.mp4`**](assets/demos/tabletop_clutter_online_replan.mp4) | **Tabletop GAE v2** (12.4M) — Sec. 3.2 Replanning | Animated 3D + top-down XY obstacle avoidance & mid-flight goal shift (`γ=+0.0372`, `0.000 m` Hermite seam, `0` collisions, `1.51 cm` error) |
+
+</details>
 
 ---
 
